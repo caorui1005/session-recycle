@@ -43,6 +43,25 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // Drop one purged session from the client's host-authoritative list right
+    // away — the same mutation the `api-session/removed` remote event applies
+    // (SessionManager.handleSessionRemoved records a remove-mutation and
+    // prunes projections). Needed because a purged session that is still
+    // attached to the host's live SessionStore keeps coming back in full
+    // list pulls (live entries win over persistence), so refresh() alone
+    // cannot remove its sidebar row until the next app restart.
+    function notifySessionRemoved(sessionId) {
+      const remove = sessionsApi?.handleSessionRemoved;
+      if (typeof remove === 'function') {
+        try {
+          remove.call(sessionsApi, sessionId);
+        } catch (e) {
+          console.warn(`[${NS}] handleSessionRemoved failed:`, e);
+        }
+      }
+      notifyWorkspaceChanged();
+    }
+
     async function call(op, body, method = 'POST') {
       const res = await fetch(`${BASE}/${op}`, {
         method,
@@ -326,8 +345,12 @@ window.__ModuleLoader__.load({
               await call('purge', { sessionId: entry.sessionId });
               setDialog(null);
               toast(`已永久删除「${entry.title}」`);
-              void refresh();
-              notifyWorkspaceChanged();
+              // Remove the client-side row FIRST: an async sessions.refresh()
+              // that runs before handleSessionRemoved would re-add the purged
+              // session (live host entries win over persistence) and defeat
+              // the removal. Skip refresh entirely here — the removal IS the
+              // correct end state; the next natural refresh keeps it consistent.
+              notifySessionRemoved(entry.sessionId);
             } catch (e) { setError(String(e.message ?? e)); } finally { setBusyId(undefined); }
           },
           onClose: () => setDialog(null),
