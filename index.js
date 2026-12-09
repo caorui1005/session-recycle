@@ -98,7 +98,7 @@ function projcachePathFor(sessionId) {
 export function apply(ctx) {
   diag(`apply(): keys=[${['storageDomain', 'webServer', 'sessionPersistence', 'workspaceRegistry'].map(k => `${k}:${ctx[k] === undefined ? 'MISSING' : 'ok'}`).join(', ')}]`);
   const service = new RecycleBinService(ctx);
-  ctx.effect(() => () => service.dispose(), 'session-recycle');
+  ctx.effect(() => () => service.disposeAsync(), 'session-recycle');
   // Register HTTP routes FIRST, synchronously: never let a slow/failing
   // storageDomain.open() defer the exact-route registrations behind the
   // client-modules /plugins fallback (which returns an empty 404).
@@ -119,6 +119,7 @@ class RecycleBinService {
     this.table = undefined;
     this.sweepTimer = undefined;
     this.disposers = [];
+    this.startingPromise = undefined;
   }
 
   /** Switch to the context that declared storageDomain as an injection. */
@@ -134,15 +135,31 @@ class RecycleBinService {
     }
   }
 
-  async start() {
-    try {
-      await this.startInner();
-      diag('start(): ready');
-    } catch (error) {
-      diag(`start(): FAILED ${error?.stack ?? error}`);
-      console.error('[session-recycle] startup failed:', error?.stack ?? error);
-      try { this.logger.error('session-recycle: startup failed (plugin disabled until fixed): %s', error); } catch {}
+  start() {
+    this.startPromise ??= (async () => {
+      try {
+        await this.startInner();
+        diag('start(): ready');
+      } catch (error) {
+        diag(`start(): FAILED ${error?.stack ?? error}`);
+        console.error('[session-recycle] startup failed:', error?.stack ?? error);
+        try { this.logger.error('session-recycle: startup failed (plugin disabled until fixed): %s', error); } catch {}
+      }
+    })();
+    return this.startPromise;
+  }
+
+  /** Self-heal for handlers: if start() failed (e.g. transient already-open
+   * during a hot reload), retry opening the domain on the next request. */
+  async ensureStarted() {
+    if (this.table !== undefined) return;
+    if (this.startingPromise === undefined) {
+      this.startingPromise = this.startInner()
+        .then(() => diag('ensureStarted(): recovered'))
+        .catch((error) => diag(`ensureStarted(): retry failed ${error?.stack ?? error}`))
+        .finally(() => { this.startingPromise = undefined; });
     }
+    await this.startingPromise;
   }
 
   async startInner() {
@@ -173,6 +190,23 @@ class RecycleBinService {
   dispose() {
     for (const dispose of this.disposers) dispose();
     this.disposers = [];
+    this.domain = undefined;
+    this.table = undefined;
+  }
+
+  /** Async teardown: wait for any in-flight start() so the domain handle
+   * exists, then close it. DomainFacility enforces single-open per name and
+   * only frees the reservation on Domain.close() — without this, a fiber
+   * reload while start() is still opening leaves 'session_recycle' open
+   * forever and the next start() fails with 'already-open'. */
+  async disposeAsync() {
+    try { await this.startPromise; } catch { /* start failure is fine */ }
+    for (const dispose of this.disposers) { try { dispose(); } catch {} }
+    this.disposers = [];
+    try { await this.domain?.close?.(); } catch { /* idempotent */ }
+    this.domain = undefined;
+    this.table = undefined;
+    this.startPromise = undefined;
   }
 
   scheduleSweep() {
@@ -201,6 +235,7 @@ class RecycleBinService {
    * sidebar immediately, while its files stay untouched for 7 days.
    */
   async moveToTrash(sessionId, { stopActivity = false } = {}) {
+    await this.ensureStarted();
     const sessionPersistence = this.ctx.sessionPersistence;
     if (sessionPersistence === undefined) throw new Error('sessionPersistence service unavailable');
     if (await this.table.get(sessionId)) return this.describe(sessionId);
@@ -260,6 +295,7 @@ class RecycleBinService {
 
   /** Return a session to normal visibility; the bin record is dropped. */
   async restore(sessionId) {
+    await this.ensureStarted();
     const record = await this.table.get(sessionId);
     if (!record) {
       const error = new Error(`session '${sessionId}' is not in the recycle bin`);
@@ -278,6 +314,7 @@ class RecycleBinService {
    * collected, not fatal, so partial cleanup still drops the bin record.
    */
   async purgeNow(sessionId) {
+    await this.ensureStarted();
     const record = await this.table.get(sessionId);
     if (!record) {
       const error = new Error(`session '${sessionId}' is not in the recycle bin`);
@@ -319,6 +356,7 @@ class RecycleBinService {
   }
 
   async list() {
+    await this.ensureStarted();
     const entries = [];
     for (const [, record] of await this.table.entries()) {
       entries.push({
@@ -339,6 +377,7 @@ class RecycleBinService {
   }
 
   async describe(sessionId) {
+    await this.ensureStarted();
     const record = await this.table.get(sessionId);
     if (!record) return undefined;
     return {
