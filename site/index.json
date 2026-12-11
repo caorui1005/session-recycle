@@ -15,7 +15,7 @@
   },
   "plugins": [
     {
-      "name": "session-recycle",
+      "name": "@cao/session-recycle",
       "title": {
         "zh": "Cao 的会话回收站",
         "en": "Cao's Session Recycle Bin"
@@ -40,6 +40,18 @@
         ]
       },
       "versions": [
+        {
+          "version": "1.0.3",
+          "publishTimestamp": 1796990336,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/caorui1005/session-recycle.git",
+            "commit": "7f7cd0b60882ce2a4b028109e3179fd1f76402c7"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5"
+          }
+        },
         {
           "version": "1.0.2",
           "publishTimestamp": 1765450000,
@@ -78,5 +90,6 @@
         }
       ]
     }
-  ]
+  ],
+  "updatedAt": 1796990336
 }
