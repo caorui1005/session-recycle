@@ -1,4 +1,4 @@
-# 会话回收站（Session Recycle Bin）
+# Cao 的会话回收站（Session Recycle Bin）
 
 删除工作区会话的插件。删除不是立即清除，而是：
 

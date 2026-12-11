@@ -1,6 +1,6 @@
 # session-recycle
 
-DeepSeek Harness（DSH）插件：会话回收站。让「删除会话」变成可核对的
+DeepSeek Harness（DSH）插件：Cao 的会话回收站。让「删除会话」变成可核对的
 两阶段操作——先移入回收站并列出将删除的文件清单，7 天后自动清除；
 期间可随时还原或立即永久删除（均需确认）。
 

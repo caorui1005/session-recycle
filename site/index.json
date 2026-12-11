@@ -17,8 +17,8 @@
     {
       "name": "session-recycle",
       "title": {
-        "zh": "会话回收站",
-        "en": "Session Recycle Bin"
+        "zh": "Cao 的会话回收站",
+        "en": "Cao's Session Recycle Bin"
       },
       "description": {
         "zh": "删除会话进入回收站：标记待删除并列出将被清除的文件清单，支持还原与立即清除，7 天后自动清理。",
