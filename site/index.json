@@ -41,8 +41,20 @@
       },
       "versions": [
         {
+          "version": "1.0.2",
+          "publishTimestamp": 1765450000,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/caorui1005/session-recycle.git",
+            "commit": "54efbc9bcf0c9da7b0a7bd88ae55ce8ba7e8fcc9"
+          },
+          "engines": {
+            "dsh": ">=0.2.2-rc.5"
+          }
+        },
+        {
           "version": "1.0.1",
-          "publishTimestamp": 1796817404,
+          "publishTimestamp": 1765366000,
           "source": {
             "type": "git",
             "url": "https://github.com/caorui1005/session-recycle.git",
@@ -54,7 +66,7 @@
         },
         {
           "version": "1.0.0",
-          "publishTimestamp": 1795319203,
+          "publishTimestamp": 1765319203,
           "source": {
             "type": "git",
             "url": "https://github.com/caorui1005/session-recycle.git",
