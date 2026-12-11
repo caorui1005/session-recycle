@@ -1,3 +1,3 @@
 - insert:
     - id: session-recycle
-      name: 'session-recycle'
+      name: '@cao/session-recycle'
