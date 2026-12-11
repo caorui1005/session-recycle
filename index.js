@@ -10,8 +10,9 @@
  * Everything persists through the host's own storageDomain ('session_recycle'),
  * which lands at ~/.dsh/storages/session_recycle.json.
  */
-import { rmSync, existsSync, readFileSync, appendFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { rmSync, existsSync, readFileSync, appendFileSync, mkdirSync, renameSync, cpSync, unlinkSync, readdirSync, statSync, rmdirSync } from 'node:fs';
+import { dirname, basename, join, resolve as resolvePath } from 'node:path';
+import { zstdDecompressSync } from 'node:zlib';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const PLUGIN_ID = 'session-recycle';
@@ -93,6 +94,62 @@ async function buildManifest(sessionPersistence, sessionId) {
 function projcachePathFor(sessionId) {
   const home = process.env.DSH_HOME || `${process.env.HOME}/.dsh`;
   return `${home}/storages/${PROJCACHE_DIR}/sessions/${sessionId}.json`;
+}
+
+/**
+ * Decompress a session.v4.jsonl.zstd log into its event lines. The file is a
+ * concatenation of independent zstd frames (one per event), so plain
+ * zstdDecompressSync returns only the first frame; split on the zstd magic
+ * bytes and decompress each slice. Magic sequences inside compressed payloads
+ * fail their slice parse and are skipped (they re-appear inside a valid
+ * frame's output).
+ */
+function readSessionLogLines(logPath) {
+  const buf = readFileSync(logPath);
+  const positions = [];
+  for (let i = 0; i < buf.length - 3; i++) {
+    if (buf[i] === 0x28 && buf[i + 1] === 0xb5 && buf[i + 2] === 0x2f && buf[i + 3] === 0xfd) positions.push(i);
+  }
+  const lines = [];
+  for (let f = 0; f < positions.length; f++) {
+    const end = f + 1 < positions.length ? positions[f + 1] : buf.length;
+    let out;
+    try { out = zstdDecompressSync(buf.subarray(positions[f], end)); }
+    catch { continue; }
+    for (const line of out.toString('utf8').split('\n')) {
+      if (line.trim()) lines.push(line);
+    }
+  }
+  return lines;
+}
+
+/**
+ * Workspace files the session's conversation produced: absolute paths passed
+ * to write/edit tool calls (file_path) and present (files[].path). bash-created
+ * files are not attributed (commands are unstructured); the trash dialog
+ * previews exactly this list so the user decides with full visibility.
+ */
+function extractProducedFiles(logPath) {
+  const found = new Set();
+  for (const line of readSessionLogLines(logPath)) {
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (event?.type !== 'tool/call' || !event.data) continue;
+    let args;
+    try { args = typeof event.data.arguments === 'string' ? JSON.parse(event.data.arguments) : event.data.arguments; }
+    catch { continue; }
+    if (!args || typeof args !== 'object') continue;
+    const name = event.data.name;
+    if (name === 'write' || name === 'edit') {
+      const p = args.file_path ?? args.path;
+      if (typeof p === 'string' && p.trim()) found.add(p.trim());
+    } else if (name === 'present') {
+      for (const f of Array.isArray(args.files) ? args.files : []) {
+        if (f && typeof f.path === 'string' && f.path.trim()) found.add(f.path.trim());
+      }
+    }
+  }
+  return [...found];
 }
 
 export function apply(ctx) {
@@ -234,7 +291,7 @@ class RecycleBinService {
    * session is archived in the workspace registry so it disappears from the
    * sidebar immediately, while its files stay untouched for 7 days.
    */
-  async moveToTrash(sessionId, { stopActivity = false } = {}) {
+  async moveToTrash(sessionId, { stopActivity = false, deleteWorkspaceFiles = false } = {}) {
     await this.ensureStarted();
     const sessionPersistence = this.ctx.sessionPersistence;
     if (sessionPersistence === undefined) throw new Error('sessionPersistence service unavailable');
@@ -282,6 +339,18 @@ class RecycleBinService {
       purgeAfter: purgeAfter.toISOString(),
     };
 
+    // Optionally stage the conversation's workspace files into the bin's own
+    // store before the record lands: moved files leave the workspace, are
+    // restored on un-trash, and are permanently deleted on purge.
+    if (deleteWorkspaceFiles && record.logFilePath && existsSync(record.logFilePath)) {
+      try {
+        record.workspaceFiles = this.stageWorkspaceFiles(sessionId, record.cwd, extractProducedFiles(record.logFilePath));
+      } catch (error) {
+        this.logger.warn('session-recycle: workspace-file staging failed for %s: %s', sessionId, error);
+        record.workspaceFiles = { requested: true, moved: [], failed: [{ error: String(error?.message ?? error) }] };
+      }
+    }
+
     await this.table.put(sessionId, record);
 
     // Hide the session from every grouping surface via the supported archive
@@ -293,6 +362,45 @@ class RecycleBinService {
     return this.describe(sessionId);
   }
 
+  /**
+   * Move the session's produced workspace files into the bin's staging store
+   * (~/.dsh/trash/session-recycle/workspace-files/<sessionId>/). Cross-device
+   * moves (workspace on another volume) fall back to copy+unlink.
+   */
+  stageWorkspaceFiles(sessionId, cwd, producedPaths) {
+    const moved = [];
+    const failed = [];
+    if (producedPaths.length === 0) return { requested: true, moved, failed };
+    const stagingRoot = join(this.binStoreDir(), 'workspace-files', sessionId);
+    mkdirSync(stagingRoot, { recursive: true });
+    for (const raw of producedPaths) {
+      const abs = resolvePath(raw.startsWith('/') ? raw : join(cwd ?? '', raw));
+      try {
+        if (!existsSync(abs)) { failed.push({ path: abs, error: 'not found' }); continue; }
+        // Preserve enough of the original tree to rebuild on restore: the
+        // staging name is the full path with separators flattened.
+        const staged = join(stagingRoot, abs.replaceAll('/', '__'));
+        if (existsSync(staged)) { failed.push({ path: abs, error: 'duplicate staging name' }); continue; }
+        try {
+          renameSync(abs, staged);
+        } catch (error) {
+          if (error?.code !== 'EXDEV') throw error;
+          cpSync(abs, staged, { recursive: true });
+          rmSync(abs, { recursive: true, force: true });
+        }
+        moved.push({ original: abs, staged });
+      } catch (error) {
+        failed.push({ path: abs, error: String(error?.message ?? error) });
+      }
+    }
+    return { requested: true, moved, failed };
+  }
+
+  binStoreDir() {
+    const home = process.env.DSH_HOME || `${process.env.HOME}/.dsh`;
+    return join(home, 'trash', 'session-recycle');
+  }
+
   /** Return a session to normal visibility; the bin record is dropped. */
   async restore(sessionId) {
     await this.ensureStarted();
@@ -302,10 +410,36 @@ class RecycleBinService {
       error.code = 'not-in-trash';
       throw error;
     }
+    let filesRestored = 0;
+    let filesFailed = [];
+    if (Array.isArray(record.workspaceFiles?.moved) && record.workspaceFiles.moved.length > 0) {
+      for (const entry of record.workspaceFiles.moved) {
+        try {
+          if (!existsSync(entry.staged)) { filesFailed.push({ path: entry.original, error: 'staged file missing' }); continue; }
+          mkdirSync(dirname(entry.original), { recursive: true });
+          if (existsSync(entry.original)) {
+            // Never overwrite: the user may have recreated the path meanwhile.
+            const backup = `${entry.original}.restored-${Date.now()}`;
+            renameSync(entry.original, backup);
+          }
+          try {
+            renameSync(entry.staged, entry.original);
+          } catch (error) {
+            if (error?.code !== 'EXDEV') throw error;
+            cpSync(entry.staged, entry.original, { recursive: true });
+            rmSync(entry.staged, { recursive: true, force: true });
+          }
+          filesRestored++;
+        } catch (error) {
+          filesFailed.push({ path: entry.original, error: String(error?.message ?? error) });
+        }
+      }
+      try { rmdirSync(join(this.binStoreDir(), 'workspace-files', sessionId), { recursive: true }); } catch { /* non-empty or gone */ }
+    }
     const registry = this.ctx.workspaceRegistry;
     if (registry !== undefined) await registry.unarchiveSession(sessionId);
     await this.table.delete(sessionId);
-    return { restored: true, sessionId };
+    return { restored: true, sessionId, filesRestored, filesFailed };
   }
 
   /**
@@ -383,6 +517,7 @@ class RecycleBinService {
     return {
       ...record,
       manifest: await this.manifestOf(record),
+      workspaceFiles: record.workspaceFiles ?? { requested: false, moved: [], failed: [] },
       daysRemaining: Math.max(0, Math.ceil(
         (new Date(record.purgeAfter).getTime() - Date.now()) / (24 * 60 * 60 * 1000),
       )),
@@ -436,6 +571,15 @@ class RecycleBinService {
         removed.push(record.projcachePath);
       } catch (error) {
         errors.push({ path: record.projcachePath, error: String(error) });
+      }
+    }
+    if (Array.isArray(record.workspaceFiles?.moved) && record.workspaceFiles.moved.length > 0) {
+      const stagedDir = join(this.binStoreDir(), 'workspace-files', record.sessionId);
+      try {
+        rmSync(stagedDir, { recursive: true, force: true });
+        removed.push(stagedDir);
+      } catch (error) {
+        errors.push({ path: stagedDir, error: String(error) });
       }
     }
     return { removed, errors };
@@ -547,11 +691,32 @@ class RecycleBinService {
       });
       route({
         kind: 'exact',
+        path: `/plugins/${PLUGIN_ID}/files`,
+        handler: handle('POST', async (body, res) => {
+          const sessionId = body?.sessionId;
+          if (!sessionId) return json(res, 400, { error: 'sessionId required' });
+          const sessionPersistence = this.ctx.sessionPersistence;
+          if (sessionPersistence === undefined) return json(res, 503, { error: 'sessionPersistence unavailable' });
+          const snap = await sessionPersistence.stat(sessionId);
+          if (!snap?.location?.path) return json(res, 404, { error: `session '${sessionId}' not found`, code: 'session-unknown' });
+          const cwd = snap.header?.cwd;
+          const produced = extractProducedFiles(snap.location.path).map((raw) => {
+            const abs = resolvePath(raw.startsWith('/') ? raw : join(cwd ?? '', raw));
+            return { path: abs, exists: existsSync(abs) };
+          });
+          return json(res, 200, { files: produced });
+        }),
+      });
+      route({
+        kind: 'exact',
         path: `/plugins/${PLUGIN_ID}/trash`,
         handler: handle('POST', async (body, res) => {
           const sessionId = body?.sessionId;
           if (!sessionId) return json(res, 400, { error: 'sessionId required' });
-          return json(res, 200, await this.moveToTrash(sessionId, { stopActivity: body?.stopActivity === true }));
+          return json(res, 200, await this.moveToTrash(sessionId, {
+            stopActivity: body?.stopActivity === true,
+            deleteWorkspaceFiles: body?.deleteWorkspaceFiles === true,
+          }));
         }),
       });
       route({

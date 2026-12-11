@@ -320,9 +320,12 @@ window.__ModuleLoader__.load({
           onConfirm: async () => {
             setBusyId(entry.sessionId);
             try {
-              await call('restore', { sessionId: entry.sessionId });
+              const r = await call('restore', { sessionId: entry.sessionId });
               setDialog(null);
-              toast(`已还原「${entry.title}」`);
+              const moved = entry.workspaceFiles?.moved?.length ?? 0;
+              toast(r?.filesRestored > 0 || moved > 0
+                ? `已还原「${entry.title}」（${r?.filesRestored ?? moved}/${moved} 个工作区文件放回原位）`
+                : `已还原「${entry.title}」`);
               void refresh();
               notifyWorkspaceChanged();
             } catch (e) { setError(String(e.message ?? e)); } finally { setBusyId(undefined); }
@@ -417,13 +420,32 @@ window.__ModuleLoader__.load({
     function TrashRequestDialog() {
       const req = useTrashDialogReq();
       const [busy, setBusy] = React.useState(false);
+      const [wf, setWf] = React.useState(undefined); // { files: [{path, exists}] } | undefined
+      const [wfChecked, setWfChecked] = React.useState(true); // default: stage files too
+      React.useEffect(() => {
+        setWf(undefined);
+        setWfChecked(true);
+        if (!req) return;
+        let alive = true;
+        call('files', { sessionId: req.sessionId })
+          .then((r) => { if (alive) setWf(r); })
+          .catch(() => { /* preview is optional; trash works without it */ });
+        return () => { alive = false; };
+      }, [req?.sessionId]);
       if (!req) return null;
+
+      const produced = wf?.files ?? [];
+      const existing = produced.filter((f) => f.exists);
 
       const confirm = async () => {
         setBusy(true);
         try {
-          await call('trash', { sessionId: req.sessionId });
-          toast('已移入回收站，7 天后自动清除（可在回收站面板还原）');
+          const payload = { sessionId: req.sessionId };
+          if (existing.length > 0 && wfChecked) payload.deleteWorkspaceFiles = true;
+          await call('trash', payload);
+          toast(existing.length > 0 && wfChecked
+            ? `已移入回收站（含 ${existing.length} 个工作区文件），7 天后自动清除`
+            : '已移入回收站，7 天后自动清除（可在回收站面板还原）');
           setTrashDialogReq(null);
           notifyWorkspaceChanged();
         } catch (e) {
@@ -441,6 +463,27 @@ window.__ModuleLoader__.load({
             h('div', { style: { fontSize: 12, fontWeight: 600, opacity: 0.8, margin: '12px 0 2px' } }, '清除时将删除以下文件：'),
             h(ManifestList, { manifest: req.manifest }),
           ),
+          produced.length > 0 ? h('div', { style: { margin: '10px 0 0' } },
+            h('label', {
+              style: { display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer', fontSize: 13 },
+            },
+              h('input', {
+                type: 'checkbox',
+                checked: wfChecked && existing.length > 0,
+                disabled: existing.length === 0 || busy,
+                onChange: (e) => setWfChecked(e.target.checked),
+                style: { margin: '2px 0 0' },
+              }),
+              h('span', null,
+                `同时移除对话产生的工作区文件（${existing.length}/${produced.length} 个存在）`,
+                h('span', { style: { display: 'block', fontSize: 11, opacity: 0.6, marginTop: 2 } },
+                  '移入回收站暂存，还原会话时放回原位；7 天后或立即删除时彻底清除。'),
+              ),
+            ),
+            wfChecked && existing.length > 0 ? h('div', { style: { margin: '4px 0 0 24px' } },
+              h(ManifestList, { manifest: existing.map((f) => ({ path: f.path, note: '对话产生', exists: f.exists })) }),
+            ) : null,
+          ) : null,
           h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 } },
             h(Button, { onClick: () => setTrashDialogReq(null) }, '取消'),
             h(Button, { kind: 'danger', disabled: busy, onClick: confirm }, busy ? '处理中…' : '移入回收站'),
