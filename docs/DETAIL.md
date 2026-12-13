@@ -23,6 +23,22 @@
 - 操作结果通过输入框上方的提示条反馈；还原、删除后左侧工作区列表
   自动刷新，无需重启。
 
+## 所有者名称（谁的回收站）
+
+面板标题会显示当前用户的名称：「`X 的会话回收站`」。名称由宿主插件通过
+`GET /plugins/session-recycle/identity` 解析，优先级为：
+
+1. 已登录的 DSH 账号资料名（`deepseekAccount.getProfile(...).value.name`）；
+2. 本机系统用户名（`os.userInfo().username`，首字母大写）；
+3. 都没有时回退为界面文案「我的会话回收站」。
+
+身份解析只影响界面文案，任何失败都不会影响删除/还原功能；账号资料请求
+最多等待 2.5 秒，避免拖慢面板。
+
+> 注意：插件市场/插件列表里展示的插件*标题*来自包内静态的
+> `locale/*.json`（宿主 `readPluginMeta` 直接读取文件），无法按登录用户
+> 动态变化；动态名称只作用于插件自己的界面。
+
 ## 数据与文件
 
 - 回收站记录：`~/.dsh/storages/session_recycle.json`（按 sessionId 存记录，
@@ -43,15 +59,31 @@
   （文件已不存在时清理是幂等的）。
 - 会话标题取自投影缓存，读不到时回退为 sessionId 前 8 位。
 
+## 版本与 DSH 兼容
+
+- **1.0.4**：适配 DSH 0.3.x（`engines.dsh = ^0.3.0-rc.1`）。两项必改：
+  - 客户端 bundle 的注册 id 必须是**完整包名** `@cao/session-recycle`
+    （0.2.3-alpha.2 起宿主按包名给模块表发号；旧写法 `session-recycle`
+    会让加载器报 `loaded without registering ... via __ModuleLoader__.load`）。
+  - 0.3.x 的 dynamic-client 守卫（`dsh-cordis-client-runner`）只允许访问
+    「返回插件 `inject` 里声明过的服务」，且不再暴露 `ctx.inject()` /
+    `ctx.resolve()`。因此返回插件的 `inject` 为 `['slots', 'contextMenus']`，
+    `sessions` 服务改用 `ctx.get('sessions')` 读取，右键菜单注册改为
+    `ctx.effect(() => ctx.contextMenus.register(...))`。
+- **1.0.3 及更早**：要求 DSH ≥ 0.2.2-rc.5。
+
 ## 安装
 
-要求 DSH ≥ 0.2.2-rc.5。通过插件市场的「自定义插件索引」安装，或手动：
+要求 DSH ^0.3.0-rc.1（1.0.4 起）。通过插件市场的「自定义插件索引」安装，或手动：
 
 ```sh
 # 在 DSH profile 目录（默认 ~/.dsh/profiles/desktop）下
-mkdir -p node_modules/@local
-ln -s /path/to/session-recycle node_modules/@local/session-recycle
+pnpm add github:caorui1005/session-recycle#<commit>
+
+# 本地开发也可以链接工作副本
+mkdir -p node_modules/@cao
+ln -s /path/to/session-recycle node_modules/@cao/session-recycle
 ```
 
 并在 profile 的 `package.json` 的 `dsh.profile.bundles` 中加入
-`session-recycle`，重启 DSH 生效。
+`@cao/session-recycle`，重启 DSH 生效。
