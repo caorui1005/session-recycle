@@ -14,7 +14,6 @@ import { rmSync, existsSync, readFileSync, appendFileSync, mkdirSync, renameSync
 import { dirname, basename, join, resolve as resolvePath } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { userInfo } from 'node:os';
 
 const PLUGIN_ID = 'session-recycle';
 const DOMAIN_NAME = 'session_recycle';
@@ -525,50 +524,6 @@ class RecycleBinService {
     };
   }
 
-  /**
-   * Resolve the current user's display name for "X 的会话回收站".
-   *
-   * Priority:
-   *   1. signed-in DSH account profile name  → source 'account'
-   *   2. local OS user name                  → source 'system'
-   *   3. none                                → source 'default' (client picks
-   *                                            a localized fallback wording)
-   *
-   * Identity is cosmetic, so nothing here may throw or block the panel:
-   * both the profile call and the fallbacks are individually guarded.
-   */
-  async resolveIdentity() {
-    try {
-      const account = this.ctx.get?.('deepseekAccount');
-      if (account?.getProfile) {
-        const profile = await Promise.race([
-          Promise.resolve(account.getProfile({
-            version: '0.0.0',
-            locale: 'zh-CN',
-            timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
-          })),
-          sleep(2500).then(() => undefined),
-        ]);
-        const name = profile?.value?.name;
-        if (typeof name === 'string' && name.trim() !== '') {
-          return { name: name.trim(), source: 'account' };
-        }
-      }
-    } catch {
-      // Signed out / service absent / request failed: try the OS user next.
-    }
-    try {
-      const local = userInfo().username;
-      if (typeof local === 'string' && local.trim() !== '') {
-        const trimmed = local.trim();
-        return { name: trimmed.charAt(0).toUpperCase() + trimmed.slice(1), source: 'system' };
-      }
-    } catch {
-      // No OS user info available either.
-    }
-    return { name: null, source: 'default' };
-  }
-
   async manifestOf(record) {
     const entries = [];
     if (record.logFilePath) {
@@ -733,14 +688,6 @@ class RecycleBinService {
         kind: 'exact',
         path: `/plugins/${PLUGIN_ID}/list`,
         handler: handle('GET', async (_body, res) => json(res, 200, await this.list())),
-      });
-      // Owner display name for "X 的会话回收站". Read from the current user's
-      // info (signed-in DSH account first, then the local OS user); when
-      // neither is available the client falls back to its localized default.
-      route({
-        kind: 'exact',
-        path: `/plugins/${PLUGIN_ID}/identity`,
-        handler: handle('GET', async (_body, res) => json(res, 200, await this.resolveIdentity())),
       });
       route({
         kind: 'exact',

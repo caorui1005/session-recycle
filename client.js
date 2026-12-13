@@ -14,11 +14,8 @@
  * UI components are styled inline with DSW CSS variables, matching how
  * dsh-connect-workbuddy degrades when host widgets are unavailable.
  */
-// The module loader keys a bundle by its package name (the same id the host
-// boot manifest uses for the row). DSH >= 0.2.3-alpha.2 scopes that id to the
-// package specifier, so it must be the full package name here.
 window.__ModuleLoader__.load({
-  id: '@cao/session-recycle',
+  id: 'session-recycle',
   factory(require) {
     const React = require('react');
     const jsx = require('react/jsx-runtime');
@@ -32,23 +29,14 @@ window.__ModuleLoader__.load({
     // Tell the host-authoritative session list to re-pull so the workspace
     // sidebar reflects the change without a restart. The client `sessions`
     // service (provided by @deepseek-ai/dsh-api-session-controller on the
-    // client root ctx, with `refresh(): Promise<void>`). Resolved lazily on
-    // each use — our plugin may apply before the session controller provides
-    // the service, and client ctx `get()` always reads the current store.
-    // Best-effort: sidebar staleness is cosmetic, so failures only log.
-    let sessionsApiProvider = () => undefined;
-    function currentSessionsApi() {
-      try {
-        return sessionsApiProvider();
-      } catch {
-        return undefined;
-      }
-    }
+    // client root ctx, with `refresh(): Promise<void>`) is stashed by apply()
+    // once the plugin fiber starts. Best-effort: sidebar staleness is
+    // cosmetic, so failures only log.
+    let sessionsApi = undefined;
     function notifyWorkspaceChanged() {
-      const api = currentSessionsApi();
-      const refresh = api?.refresh;
+      const refresh = sessionsApi?.refresh;
       if (typeof refresh === 'function') {
-        Promise.resolve(refresh.call(api)).catch((e) =>
+        Promise.resolve(refresh.call(sessionsApi)).catch((e) =>
           console.warn(`[${NS}] sessions.refresh failed:`, e));
       } else {
         console.warn(`[${NS}] sessions service unavailable; sidebar may stay stale until reload`);
@@ -63,11 +51,10 @@ window.__ModuleLoader__.load({
     // list pulls (live entries win over persistence), so refresh() alone
     // cannot remove its sidebar row until the next app restart.
     function notifySessionRemoved(sessionId) {
-      const api = currentSessionsApi();
-      const remove = api?.handleSessionRemoved;
+      const remove = sessionsApi?.handleSessionRemoved;
       if (typeof remove === 'function') {
         try {
-          remove.call(api, sessionId);
+          remove.call(sessionsApi, sessionId);
         } catch (e) {
           console.warn(`[${NS}] handleSessionRemoved failed:`, e);
         }
@@ -85,42 +72,6 @@ window.__ModuleLoader__.load({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       return data;
-    }
-
-    // Owner name for "X 的会话回收站": fetched once from the host, which reads
-    // the current user's info (signed-in DSH account → local OS user). When no
-    // name is available (`null`) the UI falls back to "我的会话回收站".
-    let ownerName; // undefined = still fetching, null = use default wording
-    let ownerPromise;
-    const ownerListeners = new Set();
-    function publishOwnerName(value) {
-      ownerName = value;
-      for (const listener of ownerListeners) {
-        try { listener(value); } catch { /* a bad listener must not break the rest */ }
-      }
-    }
-    function fetchOwnerName() {
-      if (ownerPromise === undefined) {
-        ownerPromise = call('identity', undefined, 'GET')
-          .then((data) => publishOwnerName(
-            typeof data?.name === 'string' && data.name.trim() !== '' ? data.name.trim() : null,
-          ))
-          .catch((error) => {
-            console.warn(`[${NS}] identity fetch failed:`, error);
-            publishOwnerName(null);
-          });
-      }
-      return ownerPromise;
-    }
-    function useOwnerName() {
-      const [value, setValue] = React.useState(ownerName);
-      React.useEffect(() => {
-        ownerListeners.add(setValue);
-        if (ownerName === undefined) void fetchOwnerName();
-        else setValue(ownerName);
-        return () => { ownerListeners.delete(setValue); };
-      }, []);
-      return value;
     }
 
     // ------------------------------------------------------------- primitives
@@ -343,9 +294,6 @@ window.__ModuleLoader__.load({
     }
 
     function TrashPanel() {
-      // Whose recycle bin this is: the current user's name, or the localized
-      // "我的" fallback when the host cannot resolve one.
-      const owner = useOwnerName();
       const [entries, setEntries] = React.useState(undefined);
       const [error, setError] = React.useState(undefined);
       const [dialog, setDialog] = React.useState(null);
@@ -426,7 +374,7 @@ window.__ModuleLoader__.load({
           onClose: () => setCtxMenu(null),
         }),
         h('div', { style: { fontSize: 13, fontWeight: 600, marginBottom: 4 } },
-          `${owner ? `${owner} 的` : '我的'}会话回收站（${entries.length} 项）`),
+          `回收站（${entries.length} 项）`),
         entries.length === 0
           ? h('div', { style: { fontSize: 12, opacity: 0.6 } }, '回收站为空。右键工作区会话可将其移入回收站；7 天后自动清除。')
           : h(React.Fragment, null,
@@ -581,19 +529,20 @@ window.__ModuleLoader__.load({
 
     return {
       name: NS,
-      // Both services are declared so the 0.3.x dynamic-client guard
-      // (dsh-cordis-client-runner) lets us read `ctx.slots` / `ctx.contextMenus`.
-      // `slots` carries the UI seats; `contextMenus` is the structured session
-      // menu we add the "move to trash" action to. Declaring them also parks
-      // this package until both providers are up instead of failing a read.
-      inject: ['slots', 'contextMenus'],
+      inject: ['slots'],
       apply(clientCtx) {
-        // Resolve the client `sessions` service lazily on every use:
-        // `ctx.get()` is the one service access the dynamic-client guard allows
-        // without an inject declaration, and it reads the live store (so it
-        // still works when the session controller provides `sessions` after
-        // this package applies). Returns undefined in compositions without it.
-        sessionsApiProvider = () => clientCtx.get('sessions');
+        // Stash the client `sessions` service for notifyWorkspaceChanged().
+        // Plugin fiber ctx resolves services from the client root ctx via the
+        // reflect chain; resolve() (not get()) avoids the inject-declaration
+        // requirement and just returns undefined if the service is absent.
+        try {
+          sessionsApi = clientCtx.resolve('sessions');
+          if (sessionsApi === undefined) {
+            console.warn(`[${NS}] client 'sessions' service not resolvable at apply()`);
+          }
+        } catch (error) {
+          console.warn(`[${NS}] resolving client 'sessions' failed:`, error);
+        }
 
         const register = (slotName, meta, component) => {
           try {
@@ -648,8 +597,8 @@ window.__ModuleLoader__.load({
         // slot rendered a hand-styled div, which looked different). The `run`
         // callback only stages a dialog request; the dialog itself fetches the
         // manifest for human review before calling `trash`.
-        try {
-          clientCtx.effect(() => clientCtx.contextMenus.register({
+        clientCtx.inject(['contextMenus'], (menuCtx) => {
+          menuCtx.effect(() => menuCtx.contextMenus.register({
             id: `${NS}.session.moveToTrash`,
             target: 'session',
             order: 700, // after built-ins: pin100/rename200/fork300/copy450/archive600
@@ -673,9 +622,7 @@ window.__ModuleLoader__.load({
               },
             }],
           }), `${NS}: session context menu`);
-        } catch (error) {
-          console.error(`[${NS}] context menu registration failed:`, error);
-        }
+        });
       },
     };
   },

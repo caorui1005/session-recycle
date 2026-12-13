@@ -66,23 +66,5 @@
   `ctx.inject(deps, cb)` 只接受两个参数（第三个 label 无效）。
 - 客户端 `sessions` 服务由 `@deepseek-ai/dsh-api-session-controller` 在
   client 根 ctx 提供（service.ts:298）；插件 fiber 用
-  `clientCtx.get('sessions')` 拿（不要走 `window.__DSH_BOOT__`——那是
+  `clientCtx.resolve('sessions')` 拿（不要走 `window.__DSH_BOOT__`——那是
   manifest 数据不是 context）。侧边栏刷新靠 `sessions.refresh()`。
-
-## DSH 0.3.x 客户端运行时约束（1.0.4 起）
-
-- **模块注册 id = 完整包名**。宿主按包名给客户端模块表发号，`client.js`
-  顶部的 `window.__ModuleLoader__.load({ id })` 必须写 `@cao/session-recycle`；
-  写成 `session-recycle` 会报
-  `loaded without registering "@cao/session-recycle" via __ModuleLoader__.load`。
-- **动态客户端守卫只认 `inject` 声明过的服务**。0.3.x 的
-  `dsh-cordis-client-runner` 用 Proxy 包装插件 ctx：`ctx.<service>` 只能读
-  「返回插件的 `inject` 里声明过的服务」，否则抛
-  `service "..." is not declared by your plugin`。因此返回的插件对象声明
-  `inject: ['slots', 'contextMenus']`；`ctx.get(name)` 是唯一允许未声明访问
-  的服务读取（本插件用它拿可选的 `sessions`）。
-- **不再暴露 `ctx.inject()` / `ctx.resolve()`**：守卫的白名单只有
-  `effect/on/once/provide/timeout/interval/setTimeout/setInterval/throttle/debounce`。
-  右键菜单注册改为 `clientCtx.effect(() => clientCtx.contextMenus.register({...}), label)`。
-- 插槽组件会额外收到 `useTheme` 等标准 prop（0.2.3-alpha.2 起），纯 JS
-  组件忽略即可；React 以宿主提供的 19 为准，`require('react')` 不打包。
