@@ -61,6 +61,9 @@
 
 ## 版本与 DSH 兼容
 
+- **1.0.5**：修复回收站内「立即删除」后面板不即时刷新的问题
+  （`doPurge` 此前只同步侧边栏列表；现在先记录 remove-mutation，
+  再重新拉取回收站面板列表）。
 - **1.0.4**：适配 DSH 0.3.x（`engines.dsh = ^0.3.0-rc.1`）。两项必改：
   - 客户端 bundle 的注册 id 必须是**完整包名** `@cao/session-recycle`
     （0.2.3-alpha.2 起宿主按包名给模块表发号；旧写法 `session-recycle`
