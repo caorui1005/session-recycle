@@ -41,6 +41,18 @@
       },
       "versions": [
         {
+          "version": "1.0.6",
+          "publishTimestamp": 1797251450,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/caorui1005/session-recycle.git",
+            "commit": "de35622950e6992eefd5a1833fe9f2f23ce5453a"
+          },
+          "engines": {
+            "dsh": "^0.3.0-rc.1"
+          }
+        },
+        {
           "version": "1.0.5",
           "publishTimestamp": 1797250784,
           "source": {
@@ -115,5 +127,5 @@
       ]
     }
   ],
-  "updatedAt": 1797250784
+  "updatedAt": 1797251450
 }
